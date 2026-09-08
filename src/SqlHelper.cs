@@ -71,16 +71,24 @@ public static class SqlHelper
             ?? throw new InvalidOperationException("Failed to create the connection according to the specified provider.");
 
         connection.ConnectionString = connectionString;
-        connection.Open();
 
-        return connection;
+        try
+        {
+            connection.Open();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
     /// Creates a provider-specific DbConnection instance and opens it before returning
     /// </summary>
     public static DbConnection CreateConnectionAndOpen(ConnectionStringSettings connectionStringSettings)
-        => CreateConnection(connectionStringSettings.ConnectionString, connectionStringSettings.ProviderInvariantName);
+        => CreateConnectionAndOpen(connectionStringSettings.ConnectionString, connectionStringSettings.ProviderInvariantName);
 
     /// <summary>
     /// Creates a provider-specific DbConnection instance and asynchronously opens it before returning
@@ -91,9 +99,17 @@ public static class SqlHelper
             ?? throw new InvalidOperationException("Failed to create the connection according to the specified provider.");
 
         connection.ConnectionString = connectionString;
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        return connection;
+        try
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -155,7 +171,7 @@ public static class SqlHelper
     /// </summary>
     public static async Task<DataTable> ExecuteDataTableAsync(DbCommand command, CancellationToken cancellationToken = default)
     {
-        await using var reader = await ExecuteReaderAsync(command, cancellationToken).ConfigureAwait(false);
+        await using var reader = await ExecuteReaderAsync(command, CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
 
         var dt = BuildDataTableSchemaFromReader(reader);
 
@@ -217,14 +233,22 @@ public static class SqlHelper
     /// Executes the command and returns a forward-only data reader over the result set
     /// </summary>
     /// <remarks>If the connection of command was not opened yet, the caller must dispose the returned reader to avoid leaking an open connection.</remarks>
-    public static DbDataReader ExecuteReader(DbCommand command)
+    /// <param name="command">The command to execute</param>
+    /// <param name="behavior">The command behavior</param>
+    public static DbDataReader ExecuteReader(DbCommand command, CommandBehavior behavior = CommandBehavior.Default)
     {
         bool shouldClose = false;
 
         try
         {
             shouldClose = TryOpenConnection(command.Connection);
-            return command.ExecuteReader(shouldClose ? CommandBehavior.CloseConnection : CommandBehavior.Default);
+
+            if (shouldClose)
+            {
+                behavior |= CommandBehavior.CloseConnection;
+            }
+
+            return command.ExecuteReader(behavior);
         }
         catch (Exception)
         {
@@ -234,19 +258,29 @@ public static class SqlHelper
     }
 
     /// <summary>
-    /// Asynchronously executes the command and returns a forward-only data reader over the result set.
+    /// Executes the command and returns a forward-only data reader over the result set
     /// </summary>
-    /// <remarks>If the connection of command was not opened yet, the caller must dispose the returned reader to avoid leaking an open connection.</remarks>
-    public static async Task<DbDataReader> ExecuteReaderAsync(DbCommand command, CancellationToken cancellationToken = default)
+    /// <remarks>If the connection of command was not opened yet, the caller must dispose the returned reader to avoid leaking an open connection.</remarks>-
+    /// <param name="command">The command to execute</param>
+    /// <param name="behavior">The command behavior</param>
+    /// <param name="cancellationToken">A cancellation token</param>
+    /// <returns>A task representing the asynchronous operation, with a DbDataReader as result</returns>
+    public static async Task<DbDataReader> ExecuteReaderAsync(DbCommand command, CommandBehavior behavior = CommandBehavior.Default, CancellationToken cancellationToken = default)
     {
         bool shouldClose = false;
 
         try
         {
             shouldClose = await TryOpenConnectionAsync(command.Connection, cancellationToken).ConfigureAwait(false);
-            return await command.ExecuteReaderAsync(shouldClose ? CommandBehavior.CloseConnection : CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
+
+            if (shouldClose)
+            {
+                behavior |= CommandBehavior.CloseConnection;
+            }
+
+            return await command.ExecuteReaderAsync(behavior, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception)
+        catch
         {
             await TryCloseConnectionAsync(command.Connection, shouldClose).ConfigureAwait(false);
             throw;

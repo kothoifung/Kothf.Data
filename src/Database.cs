@@ -11,12 +11,14 @@ namespace Kothf.Data;
 
 /// <summary>
 /// A Database object
+/// Database instance should be short-lived/scoped.
+/// Database instance is unsafe for concurrent use.
 /// </summary>
 /// <param name="connectionStringSettings">The settings required to establish a database connection</param>
-public class Database(ConnectionStringSettings connectionStringSettings) : IDatabase, IAsyncDisposable, IDisposable
+public sealed class Database(ConnectionStringSettings connectionStringSettings) : IDatabase, IAsyncDisposable, IDisposable
 {
-    protected DbConnection? _connection;
-    protected DbTransaction? _transaction;
+    private DbConnection? _connection;
+    private DbTransaction? _transaction;
     private bool _disposed = false;
 
     /// <summary>
@@ -33,7 +35,7 @@ public class Database(ConnectionStringSettings connectionStringSettings) : IData
     /// Creates a DbParameter instance
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public DbParameter CreateParameter<T>(string parameterName, DbType type, T? value) => SqlHelper.CreateParameter(ConnectionStringSettings.ProviderInvariantName, parameterName, type, value);
+    public DbParameter CreateParameter<T>(string parameterName, DbType type, T? value = default) => SqlHelper.CreateParameter(ConnectionStringSettings.ProviderInvariantName, parameterName, type, value);
 
     /// <summary>
     /// Executes the command and returns the result set as a DataTable
@@ -106,19 +108,37 @@ public class Database(ConnectionStringSettings connectionStringSettings) : IData
     }
 
     /// <summary>
-    /// Asynchronously executes the command and returns a forward-only data reader over the result set.
+    /// Executes the command and returns a forward-only data reader over the result set.
     /// </summary>
     /// <remarks>
     /// A forward-only data reader over the result set will be used internally.
     /// Please ensure to supply a record handler to consume the reader.
     /// </remarks>
-    public async Task<List<T>> ExecuteReaderAsync<T>(CommandType commandType, string commandText, Func<DbDataReader, CancellationToken, Task<T>> recordHandler, DbParameter[]? commandParameters = null, CancellationToken cancellationToken = default)
+    /// <typeparam name="T">The type of the records to be returned.</typeparam>
+    /// <param name="commandType">The type of the command.</param>
+    /// <param name="commandText">The text of the command.</param>
+    /// <param name="recordHandler">A function to handle each record.</param>
+    /// <param name="commandParameters">The parameters for the command.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <example>
+    /// <code>
+    /// await database.ExecuteReaderAsync<User>(
+    ///     CommandType.Text,
+    ///     "SELECT Id, Name FROM Users ORDER BY Id;",
+    ///     static (reader, _) => ValueTask.FromResult(new User(
+    ///         reader.GetInt32(0),
+    ///         reader.GetString(1))),
+    ///     cancellationToken: cancellationToken)).ConfigureAwait(false);
+    /// </code>
+    /// </example>
+    /// <returns>A list of records of type <typeparamref name="T"/>.</returns>
+    public async Task<List<T>> ExecuteReaderAsync<T>(CommandType commandType, string commandText, Func<DbDataReader, CancellationToken, ValueTask<T>> recordHandler, DbParameter[]? commandParameters = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(recordHandler);
 
         await using var command = SqlHelper.CreateCommand(GetOrCreateConnection(), _transaction, commandType, commandText, commandParameters);
-        await using var reader = await SqlHelper.ExecuteReaderAsync(command, cancellationToken).ConfigureAwait(false);
+        await using var reader = await SqlHelper.ExecuteReaderAsync(command, CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
 
         var result = new List<T>();
 
@@ -154,6 +174,49 @@ public class Database(ConnectionStringSettings connectionStringSettings) : IData
     }
 
     /// <summary>
+    /// Executes the command and returns a forward-only data reader over the result set.
+    /// </summary>
+    /// <remarks>
+    /// A forward-only data reader over the result set will be used internally.
+    /// Please ensure to supply a record handler to consume the reader.
+    /// </remarks>
+    /// <typeparam name="T">The type of the records to be returned.</typeparam>
+    /// <param name="commandType">The type of the command.</param>
+    /// <param name="commandText">The text of the command.</param>
+    /// <param name="recordHandler">A function to handle each record.</param>
+    /// <param name="commandParameters">The parameters for the command.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <example>
+    /// <code>
+    /// await foreach (User user in database.StreamAsync(
+    ///     CommandType.Text,
+    ///     "SELECT Id, Name FROM Users ORDER BY Id;",
+    ///     static (reader, _) => ValueTask.FromResult(new User(
+    ///         reader.GetInt32(0),
+    ///         reader.GetString(1))),
+    ///     cancellationToken: cancellationToken))
+    /// {
+    ///     await ProcessUserAsync(user, cancellationToken);
+    /// }
+    /// </code>
+    /// </example>
+    /// <returns>An asynchronous stream of records of type <typeparamref name="T"/>.</returns>
+    public async IAsyncEnumerable<T> StreamAsync<T>(CommandType commandType, string commandText, Func<DbDataReader, CancellationToken, ValueTask<T>> recordHandler, DbParameter[]? commandParameters = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(recordHandler);
+
+        await using var command = SqlHelper.CreateCommand(GetOrCreateConnection(), _transaction, commandType, commandText, commandParameters);
+
+        await using var reader = await SqlHelper.ExecuteReaderAsync(command, CommandBehavior.SequentialAccess, cancellationToken).ConfigureAwait(false);
+
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            yield return await recordHandler(reader, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
     /// Begins a database transaction
     /// </summary>
     public void BeginTransaction(IsolationLevel isolationLevel)
@@ -163,7 +226,22 @@ public class Database(ConnectionStringSettings connectionStringSettings) : IData
 
         GetOrCreateConnection();
         _connection!.Open();
-        _transaction = _connection!.BeginTransaction(isolationLevel);
+
+        bool transactionBegan = false;
+
+        try
+        {
+            _transaction = _connection.BeginTransaction(isolationLevel);
+            transactionBegan = true;
+        }
+        finally
+        {
+            // Close the connection when beginning transaction failed.
+            if (!transactionBegan)
+            {
+                _connection.Close();
+            }
+        }
     }
 
     /// <summary>
@@ -176,7 +254,22 @@ public class Database(ConnectionStringSettings connectionStringSettings) : IData
 
         GetOrCreateConnection();
         await _connection!.OpenAsync(cancellationToken).ConfigureAwait(false);
-        _transaction = await _connection.BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
+
+        bool transactionBegan = false;
+
+        try
+        {
+            _transaction = await _connection.BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
+            transactionBegan = true;
+        }
+        finally
+        {
+            // Close the connection when beginning transaction failed.
+            if (!transactionBegan)
+            {
+                await _connection.CloseAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>
@@ -236,14 +329,14 @@ public class Database(ConnectionStringSettings connectionStringSettings) : IData
     /// <summary>
     /// Asynchronously rolls back the current transaction
     /// </summary>
-    public async Task RollbackAsync(CancellationToken cancellationToken)
+    public async Task RollbackAsync()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(_transaction);
 
         try
         {
-            await _transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            await _transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -259,7 +352,7 @@ public class Database(ConnectionStringSettings connectionStringSettings) : IData
     /// The created connection is saved in _connection and reused on subsequent calls.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    protected DbConnection GetOrCreateConnection()
+    private DbConnection GetOrCreateConnection()
         => _connection ??= SqlHelper.CreateConnection(ConnectionStringSettings.ConnectionString, ConnectionStringSettings.ProviderInvariantName);
 
     /// <summary>

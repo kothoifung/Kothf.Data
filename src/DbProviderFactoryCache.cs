@@ -13,7 +13,7 @@ namespace Kothf.Data;
 /// <remarks>Intended to optimize repeated access to DbProviderFactories.</remarks>
 internal static class DbProviderFactoryCache
 {
-    private static readonly ConcurrentDictionary<string, DbProviderFactory> _factoryCache = new();
+    private static readonly ConcurrentDictionary<string, DbProviderFactory> _factoryCache = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Retrieves the DbProviderFactory instance for the specified data provider

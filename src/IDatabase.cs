@@ -4,6 +4,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 
 namespace Kothf.Data;
 
@@ -64,7 +65,25 @@ public interface IDatabase : IAsyncDisposable, IDisposable
     /// A forward-only data reader over the result set will be used internally.
     /// Please ensure to supply a record handler to consume the reader.
     /// </remarks>
-    Task<List<T>> ExecuteReaderAsync<T>(CommandType commandType, string commandText, Func<DbDataReader, CancellationToken, Task<T>> recordHandler, DbParameter[]? commandParameters = null, CancellationToken cancellationToken = default);
+    /// <typeparam name="T">The type of the records to be returned.</typeparam>
+    /// <param name="commandType">The type of the command.</param>
+    /// <param name="commandText">The text of the command.</param>
+    /// <param name="recordHandler">A function to handle each record.</param>
+    /// <param name="commandParameters">The parameters for the command.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <example>
+    /// <code>
+    /// await database.ExecuteReaderAsync<User>(
+    ///     CommandType.Text,
+    ///     "SELECT Id, Name FROM Users ORDER BY Id;",
+    ///     static (reader, _) => ValueTask.FromResult(new User(
+    ///         reader.GetInt32(0),
+    ///         reader.GetString(1))),
+    ///     cancellationToken: cancellationToken)).ConfigureAwait(false);
+    /// </code>
+    /// </example>
+    /// <returns>A list of records of type <typeparamref name="T"/>.</returns>
+    Task<List<T>> ExecuteReaderAsync<T>(CommandType commandType, string commandText, Func<DbDataReader, CancellationToken, ValueTask<T>> recordHandler, DbParameter[]? commandParameters = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Executes the command and returns the first column of the first row in the result set
@@ -75,6 +94,36 @@ public interface IDatabase : IAsyncDisposable, IDisposable
     /// Asynchronously executes the command and returns the first column of the first row in the result set.
     /// </summary>
     Task<object?> ExecuteScalarAsync(CommandType commandType, string commandText, DbParameter[]? commandParameters = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Executes the command and returns a forward-only data reader over the result set.
+    /// </summary>
+    /// <remarks>
+    /// A forward-only data reader over the result set will be used internally.
+    /// Please ensure to supply a record handler to consume the reader.
+    /// </remarks>
+    /// <typeparam name="T">The type of the records to be returned.</typeparam>
+    /// <param name="commandType">The type of the command.</param>
+    /// <param name="commandText">The text of the command.</param>
+    /// <param name="recordHandler">A function to handle each record.</param>
+    /// <param name="commandParameters">The parameters for the command.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <example>
+    /// <code>
+    /// await foreach (User user in database.StreamAsync(
+    ///     CommandType.Text,
+    ///     "SELECT Id, Name FROM Users ORDER BY Id;",
+    ///     static (reader, _) => ValueTask.FromResult(new User(
+    ///         reader.GetInt32(0),
+    ///         reader.GetString(1))),
+    ///     cancellationToken: cancellationToken))
+    /// {
+    ///     await ProcessUserAsync(user, cancellationToken);
+    /// }
+    /// </code>
+    /// </example>
+    /// <returns>An asynchronous stream of records of type <typeparamref name="T"/>.</returns>
+    IAsyncEnumerable<T> StreamAsync<T>(CommandType commandType, string commandText, Func<DbDataReader, CancellationToken, ValueTask<T>> recordHandler, DbParameter[]? commandParameters = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Begins a database transaction
@@ -104,5 +153,5 @@ public interface IDatabase : IAsyncDisposable, IDisposable
     /// <summary>
     /// Asynchronously rolls back the current transaction
     /// </summary>
-    Task RollbackAsync(CancellationToken cancellationToken = default);
+    Task RollbackAsync();
 }

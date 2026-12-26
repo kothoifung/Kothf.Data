@@ -1,11 +1,12 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
-        <TargetFrameworks>net10.0;net8.0</TargetFrameworks>
+        <TargetFrameworks>net11.0;net10.0;net8.0</TargetFrameworks>
+        <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
 	    <!-- NuGet package -->
 	    <IsPackable>true</IsPackable>   
         <!-- Required identity -->
         <PackageId>Kothf.Data</PackageId>
-        <Version>2.10.8</Version>
+        <Version>2.11.1</Version>
         <Authors>Kothf</Authors>
         <Description>A lightweight ADO.NET helper library that provides a `Database` object, and a `SqlHelper` utility.</Description>
         <!-- Strongly recommended -->
